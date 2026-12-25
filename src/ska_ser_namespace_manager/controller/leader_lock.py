@@ -52,12 +52,12 @@ class LeaderLock:
         # Takeovers in a row that were refused the short-lived lock
         self._lease_refusals = 0
 
-    @property
-    def _held_fd(self) -> int | None:
+    @staticmethod
+    def _get_held_fd(file_lock: FileLock) -> int | None:
         """
-        File descriptor of the lock file we locked, None if we did not
+        File descriptor of the file we locked, None if we did not
         """
-        return self.file_lock._context.lock_file_fd  # pylint: disable=protected-access  # noqa: E501
+        return file_lock._context.lock_file_fd  # pylint: disable=protected-access  # noqa: E501
 
     @staticmethod
     def _drop_handle(file_lock: FileLock) -> FileLock:
@@ -82,24 +82,49 @@ class LeaderLock:
 
         return FileLock(file_lock.lock_file, thread_local=False)
 
-    def _stat_lock_file(self) -> os.stat_result:
+    @staticmethod
+    def _stat_shared_file(path: str) -> os.stat_result:
         """
-        Stats the file that the shared lock path names now. An NFS client
-        may answer os.stat from a cache that hides a replaced or renewed
-        file. Opening the directory and the file refreshes that cache, but
-        the opened file itself can still be the replaced one.
+        Stats the file that a shared path names now. An NFS client may
+        answer os.stat from a cache that hides a replaced or renewed file.
+        Opening the directory and the file refreshes that cache, but the
+        opened file itself can still be the replaced one.
         """
-        for path in (os.path.dirname(self.lock_path) or os.curdir, self.lock_path):
-            os.close(os.open(path, os.O_RDONLY))
+        for opened in (os.path.dirname(path) or os.curdir, path):
+            os.close(os.open(opened, os.O_RDONLY))
 
-        return os.stat(self.lock_path)
+        return os.stat(path)
+
+    @classmethod
+    def _holds_current_file(cls, file_lock: FileLock) -> bool:
+        """
+        Tells if the file we locked is the one that its path names now. If
+        that cannot be checked, for instance because the handle is stale,
+        it is not
+        """
+        fd = cls._get_held_fd(file_lock)
+        if fd is None:
+            return False
+
+        try:
+            current = cls._stat_shared_file(file_lock.lock_file)
+            is_current = os.path.samestat(current, os.fstat(fd))
+        except OSError as exc:
+            logging.warning(
+                "Failed to check the held lock '%s': %s", file_lock.lock_file, exc
+            )
+            return False
+
+        # The handle may have been dropped by another thread meanwhile. Its
+        # number can then belong to a file that we opened but did not lock.
+        return is_current and cls._get_held_fd(file_lock) == fd
 
     def _is_lock_stale(self) -> bool:
         """
         Tells if the shared lock exists but its holder stopped renewing it
         """
         try:
-            stat = self._stat_lock_file()
+            stat = self._stat_shared_file(self.lock_path)
         except FileNotFoundError:
             return False
 
@@ -114,7 +139,9 @@ class LeaderLock:
         client got it, which the file itself does not show.
         """
         try:
-            fcntl.flock(self._held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(
+                self._get_held_fd(self.file_lock), fcntl.LOCK_EX | fcntl.LOCK_NB
+            )
         except OSError as exc:
             logging.warning("Lost the leader lock: %s", exc)
             return False
@@ -142,6 +169,17 @@ class LeaderLock:
             logging.info("Another client already replaced the stale lock")
             return
 
+        # If we were paused for long, another client may have removed our
+        # lease as abandoned and taken over since the check above.
+        if not self._holds_current_file(self.lease_lock):
+            logging.warning("Lost the lease during the takeover, giving up")
+            return
+
+        # We can still delete a new lock if we are paused after this check, as
+        # shared storage cannot check and remove in one step, or if the storage
+        # lost our lease but kept its file. The holder of the new lock then
+        # stops leading at its next check, but its running tasks may overlap
+        # with ours.
         Path(self.lock_path).unlink(missing_ok=True)
         self._acquire_lock(timeout=-1, blocking=False)
 
@@ -226,19 +264,7 @@ class LeaderLock:
 
         :return: True if it is the leader, False otherwise
         """
-        fd = self._held_fd
-        if fd is None:
-            return False
-
-        try:
-            is_current = os.path.samestat(self._stat_lock_file(), os.fstat(fd))
-        except OSError as exc:
-            logging.warning("Failed to check the held leader lock: %s", exc)
-            return False
-
-        # The handle may have been dropped by another thread meanwhile. Its
-        # number can then belong to a file that we opened but did not lock.
-        return is_current and self._held_fd == fd
+        return self._holds_current_file(self.file_lock)
 
     def release(self):
         """

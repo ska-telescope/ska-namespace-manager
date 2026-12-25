@@ -204,7 +204,8 @@ the lock file is checked again once that lock is held, so that replicas that
 notice the same abandoned lock do not delete each other's new one. The lease
 file normally stays in place. A replica that is refused the lease five times in
 a row, which takes about twice the lease TTL, treats the lease as abandoned too
-and removes its file.
+and removes its file. If the previous holder of the lease was only paused, it
+checks this before it deletes the lock file, and gives up.
 
 A replica leads only while the file it locked is the one at the lock path. If
 that file was replaced or deleted, or can no longer be checked (for instance

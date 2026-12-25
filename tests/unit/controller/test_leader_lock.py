@@ -487,6 +487,33 @@ class TestTakeOver:
 
         assert contender.is_leader()
 
+    def test_paused_lease_holder_does_not_delete_fresh_lock(self, make_lock):
+        """A holder that lost its lease during a pause gives up."""
+        dead_leader, paused, new_leader = make_lock(), make_lock(), make_lock()
+        dead_leader.acquire_lease()
+        expire(dead_leader.lock_path)
+        real_check = paused._is_lock_stale
+
+        def pause_after_check():
+            """Hold the lease until another replica removed it and took over."""
+            stale = real_check()
+            if paused.lease_lock.is_locked:
+                for _ in range(LeaderLock.MAX_LEASE_REFUSALS + 1):
+                    new_leader.force_acquire_lease()
+                assert new_leader.is_leader()
+
+            return stale
+
+        with patch.object(paused, "_is_lock_stale", side_effect=pause_after_check):
+            paused.force_acquire_lease()
+
+        assert new_leader.is_leader()
+        assert not paused.is_leader()
+
+        paused.acquire_lease()
+        assert new_leader.is_leader()
+        assert not paused.is_leader()
+
     @pytest.mark.parametrize("interruption", ["renewed", "led"])
     def test_only_refusals_in_a_row_condemn_a_lease(self, make_lock, interruption):
         """Refusals by different holders do not add up."""
