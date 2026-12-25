@@ -199,6 +199,19 @@ lease TTL it treats the lease as abandoned, removes the lock and takes over —
 which is what prevents a crashed leader from deadlocking the deployment. On a
 clean shutdown the lock is released explicitly.
 
+A takeover needs a second, short-lived lock on the lease file, and the age of
+the lock file is checked again once that lock is held, so that replicas that
+notice the same abandoned lock do not delete each other's new one. The lease
+file normally stays in place. A replica that is refused the lease five times in
+a row, which takes about twice the lease TTL, treats the lease as abandoned too
+and removes its file.
+
+A replica leads only while the file it locked is the one at the lock path. If
+that file was replaced or deleted, or can no longer be checked (for instance
+``Stale file handle`` on NFS), the replica stops leading, drops its handle and
+competes for the lock again. Each renewal also confirms the lock itself, in case
+the shared storage lost it.
+
 The chart enables leader election only when a component runs more than one
 replica; with a single replica the process always considers itself the leader
 and no volume is mounted.

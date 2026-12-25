@@ -114,21 +114,23 @@ def conditional_controller_task(
     @wrapt.decorator
     def wrapper(wrapped, instance: Controller, args, kwargs):
         while not instance.shutdown_event.is_set():
-            run: bool = True
-            if run_if is not None:
-                if callable(run_if):
-                    run = run_if(instance)
-                else:
-                    run = run_if
+            try:
+                # An error in run_if must not end this thread, as nothing
+                # starts it again. The task just does not run this time.
+                run: bool = True
+                if run_if is not None:
+                    if callable(run_if):
+                        run = run_if(instance)
+                    else:
+                        run = run_if
 
-            if run:
-                try:
+                if run:
                     logging.debug(f"Starting conditional task {wrapped.__name__}")
                     wrapped(*args, **kwargs)
-                # pylint: disable-next=broad-exception-caught
-                except Exception as exc:
-                    logging.error("Failure in task '%s': %s", wrapped.__name__, exc)
-                    traceback.print_exception(exc)
+            # pylint: disable-next=broad-exception-caught
+            except Exception as exc:
+                logging.error("Failure in task '%s': %s", wrapped.__name__, exc)
+                traceback.print_exception(exc)
 
             if instance.shutdown_event.wait(
                 timeout=(

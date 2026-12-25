@@ -380,3 +380,49 @@ def test_conditional_controller_task_decorator():
     task_thread.join()
 
     assert false_controller.conditional_task_call_count == 0
+
+
+def test_conditional_controller_task_survives_run_if_error():
+    """An error in the condition should skip one run, not end the thread."""
+    mock_config = MagicMock()
+    ran = threading.Event()
+    conditions = iter([OSError("Stale file handle"), False, True])
+
+    def flaky_condition(_controller):
+        """Fail once, then refuse once, then allow every run."""
+        condition = next(conditions, True)
+        if isinstance(condition, Exception):
+            raise condition
+
+        return condition
+
+    class TestController(Controller):
+        """Controller variant with a condition that can fail."""
+
+        @conditional_controller_task(
+            period=datetime.timedelta(milliseconds=10), run_if=flaky_condition
+        )
+        def conditional_task(self):
+            """Flag that the task ran."""
+            ran.set()
+
+    with patch(
+        "ska_ser_namespace_manager.controller.controller.ConfigLoader"
+    ) as mock_config_loader:
+        mock_config_loader.return_value.load.return_value = mock_config
+        test_controller = TestController(config_class=dict, tasks=[])
+
+    with patch(
+        "ska_ser_namespace_manager.controller.controller.logging.error"
+    ) as mock_logging_error:
+        task_thread = threading.Thread(target=test_controller.conditional_task)
+        task_thread.start()
+
+        try:
+            assert ran.wait(timeout=2)
+            assert task_thread.is_alive()
+        finally:
+            test_controller.shutdown_event.set()
+            task_thread.join()
+
+    mock_logging_error.assert_called_once()

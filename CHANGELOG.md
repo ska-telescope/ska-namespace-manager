@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- **Leader election recovers from a lost lock file**
+  - A replica whose lock file became stale or was deleted on the shared storage stops leading and competes for the lock again, instead of failing until it is restarted
+  - A leader notices at its next renewal if the shared storage lost its lock, instead of leading next to another replica
+  - Replicas that race to take over an abandoned lock check it again before they delete it, so that they do not delete a lock that was just created
+  - An error while checking if a task should run is logged and the task is tried again at its next period, instead of never running again
+
 ## 0.3.4 - 2026-09-18
 
 - Security patch release
