@@ -12,9 +12,9 @@ copyright = "2019-2026 SKA Observatory"
 author = "SKA System Team"
 
 # The short X.Y.Z version.
-version = '0.3.4'
+version = '0.3.5rc1'
 # The full version, including alpha/beta/rc pre-release tags.
-release = '0.3.4'
+release = '0.3.5rc1'
 
 # -- General configuration ---------------------------------------------------
 
